@@ -1,4 +1,4 @@
-name: Build Win10 Portable EXE
+name: build
 
 on:
   push:
@@ -6,29 +6,30 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Go (Compatible with Win10 1909)
-        uses: actions/setup-go@v5
+      - uses: actions/setup-go@v5
         with:
           go-version: '1.21'
 
-      - name: Initialize Go Module
-        run: go mod init lan-chat
+      - name: 准备模块
+        shell: pwsh
+        run: |
+          if (!(Test-Path go.mod)) { go mod init lanchat }
 
-      - name: Build Win10 x64 EXE
+      - name: 编译 Windows amd64
+        shell: pwsh
         env:
+          CGO_ENABLED: "0"
           GOOS: windows
           GOARCH: amd64
-          CGO_ENABLED: 0
-        run: go build -ldflags="-s -w" -o LAN-Chat.exe main.go
+        run: go build -ldflags="-s -w" -o LAN-Chat.exe .
 
-      - name: Upload Artifact (No Nested Folder)
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: LAN-Chat-Win10
+          name: LAN-Chat-windows-amd64
           path: LAN-Chat.exe
+          if-no-files-found: error
