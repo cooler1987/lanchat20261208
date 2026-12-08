@@ -2,412 +2,520 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1"
-	_ "embed"
-	"encoding/base64"
-	"encoding/binary"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"flag"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 )
 
-//go:embed index.html
-var indexHTML string
+//go:embed index.html app.js
+var assets embed.FS
 
-var (
-	roomCode   string
-	serverPort = "8080"
-	clients    = make(map[string]*Client)
-	clientsMu  sync.RWMutex
-	longTexts  = make(map[string]string)
-	textsMu    sync.RWMutex
-	filePipes  = make(map[string]*FileRelay)
-	pipesMu    sync.Mutex
+const (
+	cookieName    = "lc_room"
+	cookieMaxAge  = 7 * 24 * 3600
+	maxTextBytes  = 12 << 20 // 单条长文本上限 12MB
+	maxOfferBytes = int64(8) << 30
 )
 
-type Client struct {
-	ID     string
-	Name   string
-	Device string
-	Conn   net.Conn
-	Writer *bufio.Writer
-	Mu     sync.Mutex
-}
+var (
+	serverPort string
+	roomCode   string
+	appSecret  []byte
+	useTLS     bool
+	logOn      bool
+	autoOpen   bool
+	localIPs   []string
+	primaryIP  string
 
-type FileRelay struct {
-	ID       string
-	SenderID string
-	TargetID string
-	FileName string
-	FileSize int64
-	Reader   *io.PipeReader
-	Writer   *io.PipeWriter
-	Ready    chan struct{}
-}
+	logMu sync.Mutex
+	logF  *os.File
+)
 
-type Message struct {
-	Type     string   `json:"type"`
-	FromID   string   `json:"fromId,omitempty"`
-	FromName string   `json:"fromName,omitempty"`
-	Device   string   `json:"device,omitempty"`
-	TargetID string   `json:"targetId,omitempty"`
-	Content  string   `json:"content,omitempty"`
-	TextID   string   `json:"textId,omitempty"`
-	FileID   string   `json:"fileId,omitempty"`
-	FileName string   `json:"fileName,omitempty"`
-	FileSize int64    `json:"fileSize,omitempty"`
-	Users    []UserVO `json:"users,omitempty"`
-	URL      string   `json:"url,omitempty"`
-}
+type ctxKey int
 
-type UserVO struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Device string `json:"device"`
-}
+const ctxUser ctxKey = 1
 
 func main() {
-	fmt.Println("=== 局域網極速傳書 (零落盤/百萬字版) ===")
-	fmt.Print("請設定房間訪問碼 (直接按 Enter 代表無密碼): ")
-	reader := bufio.NewReader(os.Stdin)
-	input, _ := reader.ReadString('\n')
-	roomCode = strings.TrimSpace(input)
+	port := flag.String("port", "8080", "监听端口")
+	code := flag.String("code", "", "房间访问码；留空则启动时交互输入，直接回车表示无密码")
+	flag.BoolVar(&useTLS, "tls", false, "使用自签名 HTTPS（手机首次访问需手动信任证书）")
+	flag.BoolVar(&logOn, "log", false, "开启错误日志，写入程序同目录 lanchat.log（默认关闭）")
+	flag.BoolVar(&autoOpen, "open", false, "启动后自动用默认浏览器打开大厅")
+	flag.Parse()
 
-	ip := getLocalIP()
-	joinURL := fmt.Sprintf("http://%s:%s/", ip, serverPort)
-	if roomCode != "" {
-		joinURL += "?code=" + roomCode
+	serverPort = *port
+	initLogger()
+	defer closeLogger()
+
+	appSecret = make([]byte, 32)
+	rand.Read(appSecret)
+
+	roomCode = strings.TrimSpace(*code)
+	if roomCode == "" {
+		fmt.Print("请设置房间访问码（直接回车表示无密码）：")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		roomCode = strings.TrimSpace(line)
 	}
 
-	http.HandleFunc("/", authMiddleware(handleIndex))
-	http.HandleFunc("/ws", authMiddleware(handleWS))
-	http.HandleFunc("/text", authMiddleware(handleText))
-	http.HandleFunc("/file/offer", authMiddleware(handleFileOffer))
-	http.HandleFunc("/file/push", authMiddleware(handleFilePush))
-	http.HandleFunc("/file/pull", authMiddleware(handleFilePull))
-	http.HandleFunc("/info", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"url": joinURL, "code": roomCode})
-	})
+	detectLANIPs()
 
-	fmt.Printf("\n服務已啟動！\n大廳網址: %s\n", joinURL)
-	fmt.Println("請在瀏覽器開啟上述網址，或直接掃描網頁上的二維碼加入。")
-	if err := http.ListenAndServe(":"+serverPort, nil); err != nil {
-		fmt.Println("啟動失敗:", err)
-	}
-}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", roomAuth(handleIndex))
+	mux.HandleFunc("/app.js", roomAuth(handleAppJS))
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("/info", roomAuth(sessAuth(handleInfo)))
+	mux.HandleFunc("/text", roomAuth(sessAuth(handleText)))
+	mux.HandleFunc("/file/offer", roomAuth(sessAuth(handleOffer)))
+	mux.HandleFunc("/file/pull", roomAuth(handlePull))
+	mux.HandleFunc("/file/upload", roomAuth(sessAuth(handleUpload)))
+	mux.HandleFunc("/ws", roomAuth(handleWS))
 
-func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if roomCode == "" {
-			next(w, r)
-			return
-		}
-		code := r.URL.Query().Get("code")
-		if code == "" {
-			if c, err := r.Cookie("room_code"); err == nil {
-				code = c.Value
-			}
-		}
-		if code != roomCode {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(`<div style="font-family:sans-serif;text-align:center;margin-top:20vh;"><h3>🔒 需要房間訪問碼</h3><input id="c" placeholder="輸入訪問碼"><button onclick="location.href='/?code='+document.getElementById('c').value">進入</button></div>`))
-			return
-		}
-		http.SetCookie(w, &http.Cookie{Name: "room_code", Value: roomCode, Path: "/"})
-		next(w, r)
-	}
-}
+	startJanitor()
 
-func handleIndex(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(indexHTML))
-}
+	handler := recoverWrap(securityHeaders(mux))
 
-func handleText(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost {
-		body, err := io.ReadAll(io.LimitReader(r.Body, 15*1024*1024)) // 最大支援約500萬字
-		if err != nil {
-			http.Error(w, "讀取失敗", 400)
-			return
-		}
-		id := randID()
-		textsMu.Lock()
-		longTexts[id] = string(body)
-		textsMu.Unlock()
-		time.AfterFunc(2*time.Hour, func() {
-			textsMu.Lock()
-			delete(longTexts, id)
-			textsMu.Unlock()
-		})
-		json.NewEncoder(w).Encode(map[string]string{"id": id})
+	ln, err := net.Listen("tcp", "0.0.0.0:"+serverPort)
+	if err != nil {
+		logErr("listen: %v", err)
+		fmt.Println("启动失败：", err)
 		return
 	}
-	id := r.URL.Query().Get("id")
-	textsMu.RLock()
-	txt, ok := longTexts[id]
-	textsMu.RUnlock()
-	if !ok {
-		http.Error(w, "文本已過期或不存在", 404)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte(txt))
-}
 
-func handleFileOffer(w http.ResponseWriter, r *http.Request) {
-	var msg Message
-	if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
-		http.Error(w, "參數錯誤", 400)
-		return
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       180 * time.Second,
 	}
-	fid := randID()
-	pr, pw := io.Pipe()
-	relay := &FileRelay{
-		ID:       fid,
-		SenderID: msg.FromID,
-		TargetID: msg.TargetID,
-		FileName: msg.FileName,
-		FileSize: msg.FileSize,
-		Reader:   pr,
-		Writer:   pw,
-		Ready:    make(chan struct{}),
+	if useTLS {
+		cfg, cerr := selfSignedTLS()
+		if cerr != nil {
+			logErr("tls: %v", cerr)
+			fmt.Println("生成证书失败：", cerr)
+			return
+		}
+		srv.TLSConfig = cfg
 	}
-	pipesMu.Lock()
-	filePipes[fid] = relay
-	pipesMu.Unlock()
 
-	msg.Type = "file"
-	msg.FileID = fid
-	if msg.TargetID != "" && msg.TargetID != "all" {
-		sendToClient(msg.TargetID, msg)
-		sendToClient(msg.FromID, msg)
+	fmt.Println()
+	fmt.Println("=== 局域网快传 ===")
+	fmt.Println("大厅地址：", joinURL(mainIPAddr()))
+	for _, ip := range localIPs {
+		if ip != mainIPAddr() {
+			fmt.Println("备用地址：", joinURL(ip))
+		}
+	}
+	fmt.Println("用手机扫码或浏览器打开上面的地址即可进房。")
+	fmt.Println()
+
+	if autoOpen {
+		openURL(joinURL(primaryIP))
+	}
+
+	if useTLS {
+		err = srv.ServeTLS(ln, "", "")
 	} else {
-		broadcast(msg)
+		err = srv.Serve(ln)
 	}
-	json.NewEncoder(w).Encode(map[string]string{"fileId": fid})
-}
-
-func handleFilePush(w http.ResponseWriter, r *http.Request) {
-	fid := r.URL.Query().Get("id")
-	pipesMu.Lock()
-	relay, ok := filePipes[fid]
-	pipesMu.Unlock()
-	if !ok {
-		http.Error(w, "傳輸任務不存在", 404)
-		return
-	}
-	<-relay.Ready // 等待接收方點擊下載後才開始零落盤串流傳輸
-	defer relay.Writer.Close()
-	io.Copy(relay.Writer, r.Body)
-	w.Write([]byte("ok"))
-}
-
-func handleFilePull(w http.ResponseWriter, r *http.Request) {
-	fid := r.URL.Query().Get("id")
-	pipesMu.Lock()
-	relay, ok := filePipes[fid]
-	if ok {
-		delete(filePipes, fid)
-	}
-	pipesMu.Unlock()
-	if !ok {
-		http.Error(w, "檔案已被領取或已失效", 404)
-		return
-	}
-	close(relay.Ready) // 喚醒發送端開始推流
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, relay.FileName))
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if relay.FileSize > 0 {
-		w.Header().Set("Content-Length", fmt.Sprintf("%d", relay.FileSize))
-	}
-	io.Copy(w, relay.Reader)
-	relay.Reader.Close()
-}
-
-// 零依賴原生 WebSocket 握手與通訊
-func handleWS(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Upgrade") != "websocket" {
-		http.Error(w, "Need websocket", 400)
-		return
-	}
-	hj, ok := w.(http.Hijacker)
-	if !ok {
-		return
-	}
-	conn, buf, err := hj.Hijack()
-	if err != nil {
-		return
-	}
-	key := r.Header.Get("Sec-WebSocket-Key")
-	h := sha1.New()
-	h.Write([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-	accept := base64.StdEncoding.EncodeToString(h.Sum(nil))
-
-	resp := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"
-	buf.WriteString(resp)
-	buf.Flush()
-
-	uid := randID()[:6]
-	dev := "Win10"
-	if strings.Contains(strings.ToLower(r.UserAgent()), "android") {
-		dev = "Android"
-	}
-	client := &Client{
-		ID:     uid,
-		Name:   dev + "-" + uid[:4],
-		Device: dev,
-		Conn:   conn,
-		Writer: buf.Writer,
-	}
-
-	clientsMu.Lock()
-	clients[uid] = client
-	clientsMu.Unlock()
-
-	sendToClient(uid, Message{Type: "welcome", FromID: uid, FromName: client.Name})
-	broadcastUsers()
-
-	defer func() {
-		clientsMu.Lock()
-		delete(clients, uid)
-		clientsMu.Unlock()
-		conn.Close()
-		broadcastUsers()
-	}()
-
-	for {
-		payload, err := readWSFrame(buf.Reader)
-		if err != nil {
-			break
-		}
-		var msg Message
-		if json.Unmarshal(payload, &msg) == nil {
-			msg.FromID = client.ID
-			msg.Device = client.Device
-			if msg.Type == "rename" && msg.Content != "" {
-				client.Name = msg.Content
-				broadcastUsers()
-			} else {
-				msg.FromName = client.Name
-				if msg.TargetID != "" && msg.TargetID != "all" {
-					sendToClient(msg.TargetID, msg)
-					sendToClient(client.ID, msg)
-				} else {
-					broadcast(msg)
-				}
-			}
-		}
+	if err != nil && err != http.ErrServerClosed {
+		logErr("serve: %v", err)
 	}
 }
 
-func readWSFrame(r *bufio.Reader) ([]byte, error) {
-	b1, err := r.ReadByte()
-	if err != nil {
-		return nil, err
-	}
-	if b1&0x0f == 8 {
-		return nil, io.EOF
-	}
-	b2, err := r.ReadByte()
-	if err != nil {
-		return nil, err
-	}
-	masked := (b2 & 0x80) != 0
-	length := uint64(b2 & 0x7f)
-	if length == 126 {
-		var l uint16
-		binary.Read(r, binary.BigEndian, &l)
-		length = uint64(l)
-	} else if length == 127 {
-		binary.Read(r, binary.BigEndian, &length)
-	}
-	var mask [4]byte
-	if masked {
-		io.ReadFull(r, mask[:])
-	}
-	data := make([]byte, length)
-	if _, err := io.ReadFull(r, data); err != nil {
-		return nil, err
-	}
-	if masked {
-		for i := uint64(0); i < length; i++ {
-			data[i] ^= mask[i%4]
-		}
-	}
-	return data, nil
+/* ---------- 基础工具 ---------- */
+
+func newID() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
-func writeWSFrame(c *Client, data []byte) {
-	c.Mu.Lock()
-	defer c.Mu.Unlock()
-	l := len(data)
-	c.Writer.WriteByte(0x81)
-	if l < 126 {
-		c.Writer.WriteByte(byte(l))
-	} else if l < 65536 {
-		c.Writer.WriteByte(126)
-		binary.Write(c.Writer, binary.BigEndian, uint16(l))
-	} else {
-		c.Writer.WriteByte(127)
-		binary.Write(c.Writer, binary.BigEndian, uint64(l))
-	}
-	c.Writer.Write(data)
-	c.Writer.Flush()
-}
+func nowTS() int64 { return time.Now().UnixMilli() }
 
-func broadcast(msg Message) {
-	b, _ := json.Marshal(msg)
-	clientsMu.RLock()
-	defer clientsMu.RUnlock()
-	for _, c := range clients {
-		writeWSFrame(c, b)
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		logErr("json write: %v", err)
 	}
 }
 
-func sendToClient(uid string, msg Message) {
-	b, _ := json.Marshal(msg)
-	clientsMu.RLock()
-	c, ok := clients[uid]
-	clientsMu.RUnlock()
-	if ok {
-		writeWSFrame(c, b)
+func mainIPAddr() string {
+	if primaryIP != "" {
+		return primaryIP
 	}
-}
-
-func broadcastUsers() {
-	clientsMu.RLock()
-	list := make([]UserVO, 0, len(clients))
-	for _, c := range clients {
-		list = append(list, UserVO{ID: c.ID, Name: c.Name, Device: c.Device})
-	}
-	clientsMu.RUnlock()
-	broadcast(Message{Type: "users", Users: list})
-}
-
-func getLocalIP() string {
-	addrs, _ := net.InterfaceAddrs()
-	for _, a := range addrs {
-		if ipnet, ok := a.(*net.IPNet); ok && !ipnet.IP.IsLoopback() && ipnet.IP.To4() != nil {
-			ip := ipnet.IP.String()
-			if strings.HasPrefix(ip, "192.168.") || strings.HasPrefix(ip, "10.") || strings.HasPrefix(ip, "172.") {
-				return ip
-			}
-		}
+	if len(localIPs) > 0 {
+		return localIPs[0]
 	}
 	return "127.0.0.1"
 }
 
-func randID() string {
-	b := make([]byte, 8)
-	rand.Read(b)
-	return hex.EncodeToString(b)
+func joinURL(ip string) string {
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	base := fmt.Sprintf("%s://%s/", scheme, net.JoinHostPort(ip, serverPort))
+	if roomCode != "" {
+		base += "?code=" + url.QueryEscape(roomCode)
+	}
+	return base
+}
+
+func detectLANIPs() {
+	seen := map[string]bool{}
+	add := func(ip string) {
+		if ip == "" || seen[ip] {
+			return
+		}
+		seen[ip] = true
+		localIPs = append(localIPs, ip)
+	}
+
+	// 默认路由出口地址优先（不会真的发包）
+	if conn, err := net.Dial("udp4", "8.8.8.8:80"); err == nil {
+		if a, ok := conn.LocalAddr().(*net.UDPAddr); ok && a.IP.To4() != nil {
+			if ip := a.IP.String(); !strings.HasPrefix(ip, "169.254.") && !strings.HasPrefix(ip, "127.") {
+				primaryIP = ip
+			}
+		}
+		conn.Close()
+	}
+
+	var others []string
+	ifaces, _ := net.Interfaces()
+	for _, it := range ifaces {
+		if it.Flags&net.FlagUp == 0 || it.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if isVirtualIface(it.Name) {
+			continue
+		}
+		addrs, _ := it.Addrs()
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok || ipn.IP.To4() == nil {
+				continue
+			}
+			ip := ipn.IP.To4().String()
+			if ip == primaryIP || strings.HasPrefix(ip, "169.254.") || strings.HasPrefix(ip, "127.") {
+				continue
+			}
+			others = append(others, ip)
+		}
+	}
+
+	if primaryIP != "" {
+		add(primaryIP)
+	}
+	for _, ip := range others {
+		add(ip)
+	}
+	if len(localIPs) == 0 {
+		add("127.0.0.1")
+	}
+}
+
+func isVirtualIface(name string) bool {
+	n := strings.ToLower(name)
+	for _, k := range []string{"vmware", "vbox", "virtual", "vethernet", "hyper", "wsl", "tailscale", "zerotier", "docker", "br-", "veth", "utun", "tap", "tun", "bluetooth", "npcap", "loopback"} {
+		if strings.Contains(n, k) {
+			return true
+		}
+	}
+	return false
+}
+
+/* ---------- 日志 ---------- */
+
+func initLogger() {
+	if !logOn {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(exe), "lanchat.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	logF = f
+	logMu.Lock()
+	fmt.Fprintf(logF, "\n=== %s 启动 ===\n", time.Now().Format("2006-01-02 15:04:05"))
+	logMu.Unlock()
+}
+
+func closeLogger() {
+	if logF != nil {
+		logF.Close()
+	}
+}
+
+func logErr(format string, a ...any) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	if logF == nil {
+		return
+	}
+	fmt.Fprintf(logF, "[%s] ERROR %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, a...))
+}
+
+func openURL(u string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
+	case "darwin":
+		cmd = exec.Command("open", u)
+	default:
+		cmd = exec.Command("xdg-open", u)
+	}
+	if err := cmd.Start(); err != nil {
+		logErr("open browser: %v", err)
+	}
+}
+
+/* ---------- 中间件 ---------- */
+
+func hostAllowed(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	if hn, err := os.Hostname(); err == nil && strings.EqualFold(host, hn) {
+		return true
+	}
+	if strings.HasSuffix(strings.ToLower(host), ".local") {
+		return true
+	}
+	for _, ip := range localIPs {
+		if host == ip {
+			return true
+		}
+	}
+	return false
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hostAllowed(r.Host) {
+			http.Error(w, "非法 Host，请用本机 IP 访问", http.StatusForbidden)
+			return
+		}
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func recoverWrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				logErr("panic %s %s: %v", r.Method, r.URL.Path, rec)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+const loginPageHTML = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>需要访问码</title>
+<style>body{font-family:-apple-system,"Microsoft YaHei",sans-serif;background:#eef1f6;display:flex;justify-content:center;align-items:center;height:100vh;margin:0}
+.box{background:#fff;padding:28px 26px;border-radius:14px;box-shadow:0 8px 30px rgba(0,0,0,.08);width:280px;text-align:center}
+h2{font-size:17px;margin:0 0 6px}p{color:#889;font-size:13px;margin:0 0 18px}
+input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #dcdfe6;border-radius:8px;font-size:14px;outline:none}
+input:focus{border-color:#2b7de9}button{margin-top:12px;width:100%;padding:10px;border:0;border-radius:8px;background:#2b7de9;color:#fff;font-size:15px;cursor:pointer}</style>
+</head><body><form class="box" method="get" action="/">
+<h2>🔒 需要房间访问码</h2><p>请向房主索取访问码</p>
+<input name="code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入访问码" autofocus>
+<button type="submit">进入大厅</button></form></body></html>`
+
+func roomOK(r *http.Request) bool {
+	if roomCode == "" {
+		return true
+	}
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return false
+	}
+	return hmac.Equal([]byte(c.Value), []byte(roomCookieValue()))
+}
+
+func roomCookieValue() string {
+	m := hmac.New(sha256.New, appSecret)
+	m.Write([]byte("room"))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+func roomAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if roomOK(r) {
+			next(w, r)
+			return
+		}
+		if code := r.URL.Query().Get("code"); code != "" && code == roomCode {
+			http.SetCookie(w, &http.Cookie{
+				Name:     cookieName,
+				Value:    roomCookieValue(),
+				Path:     "/",
+				HttpOnly: true,
+				SameSite: http.SameSiteLaxMode,
+				MaxAge:   cookieMaxAge,
+			})
+			// 用掉 code 后跳回干净地址，避免留在历史/分享里
+			q := r.URL.Query()
+			q.Del("code")
+			dest := r.URL.Path
+			if enc := q.Encode(); enc != "" {
+				dest += "?" + enc
+			}
+			http.Redirect(w, r, dest, http.StatusSeeOther)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, loginPageHTML)
+	}
+}
+
+func sessAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u := userFromRequest(r)
+		if u == nil {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, "会话已失效，请刷新页面")
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), ctxUser, u)))
+	}
+}
+
+func sessionUser(r *http.Request) *User {
+	u, _ := r.Context().Value(ctxUser).(*User)
+	return u
+}
+
+func userFromRequest(r *http.Request) *User {
+	tok := r.Header.Get("X-Session")
+	if tok == "" {
+		return nil
+	}
+	usersMu.RLock()
+	defer usersMu.RUnlock()
+	for _, u := range users {
+		if u.Token == tok {
+			return u
+		}
+	}
+	return nil
+}
+
+/* ---------- 静态资源与信息 ---------- */
+
+func handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	serveAsset(w, "index.html", "text/html; charset=utf-8")
+}
+
+func handleAppJS(w http.ResponseWriter, r *http.Request) {
+	serveAsset(w, "app.js", "application/javascript; charset=utf-8")
+}
+
+func serveAsset(w http.ResponseWriter, name, ctype string) {
+	data, err := assets.ReadFile(name)
+	if err != nil {
+		http.NotFound(w, nil)
+		return
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Write(data)
+}
+
+func handleInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{
+		"url":  joinURL(mainIPAddr()),
+		"code": roomCode,
+		"ips":  localIPs,
+	})
+}
+
+/* ---------- 自签名证书 ---------- */
+
+func selfSignedTLS() (*tls.Config, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: "LanChat Local"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().AddDate(5, 0, 0),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames:              []string{"localhost"},
+	}
+	for _, ip := range append(localIPs, "127.0.0.1") {
+		if x := net.ParseIP(ip); x != nil {
+			tmpl.IPAddresses = append(tmpl.IPAddresses, x)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
 }

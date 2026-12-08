@@ -1,387 +1,216 @@
 <!DOCTYPE html>
-<html lang="zh-TW">
+<html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>局域網極速大廳</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<title>局域网快传</title>
 <style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #eef1f5; height: 100vh; display: flex; flex-direction: column; color: #333; }
-  header { background: #1e88e5; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-  header h1 { font-size: 16px; font-weight: 600; }
-  .qr-btn { background: rgba(255,255,255,0.2); border: none; color: #fff; padding: 5px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; }
-  .main { flex: 1; display: flex; overflow: hidden; }
-  .chat-area { flex: 1; display: flex; flex-direction: column; background: #f7f9fc; }
-  .messages { flex: 1; padding: 15px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
-  .msg { max-width: 80%; padding: 10px 14px; border-radius: 10px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.06); align-self: flex-start; word-break: break-all; }
-  .msg.self { align-self: flex-end; background: #d9ecff; }
-  .msg.private { border: 1px dashed #ff9800; background: #fff8e1; }
-  .msg-meta { font-size: 12px; color: #777; margin-bottom: 4px; display: flex; gap: 8px; }
-  .card { background: #f0f4f8; border-left: 4px solid #1e88e5; padding: 8px 10px; margin-top: 5px; border-radius: 4px; font-size: 13px; }
-  .btn { background: #1e88e5; color: #fff; border: none; padding: 5px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-top: 6px; margin-right: 5px; display: inline-block; text-decoration: none; }
-  .sidebar { width: 200px; background: #fff; border-left: 1px solid #e0e0e0; display: flex; flex-direction: column; }
-  .sidebar-title { padding: 10px; font-size: 13px; font-weight: bold; background: #fafafa; border-bottom: 1px solid #eee; }
-  .user-list { flex: 1; overflow-y: auto; padding: 8px; font-size: 13px; }
-  .user-item { padding: 6px 8px; border-radius: 4px; cursor: pointer; display: flex; justify-content: space-between; }
-  .user-item:hover, .user-item.active { background: #e3f2fd; color: #1565c0; font-weight: bold; }
-  .input-box { background: #fff; border-top: 1px solid #ddd; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-  .toolbar { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #555; }
-  .input-row { display: flex; gap: 8px; }
-  textarea { flex: 1; height: 54px; border: 1px solid #ccc; border-radius: 6px; padding: 8px; resize: none; font-family: inherit; }
-  .send-btn { background: #1e88e5; color: #fff; border: none; padding: 0 20px; border-radius: 6px; font-weight: bold; cursor: pointer; }
-  #qrModal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); justify-content: center; align-items: center; z-index: 99; }
-  .modal-card { background: #fff; padding: 20px; border-radius: 8px; text-align: center; max-width: 320px; }
-  @media (max-width: 600px) { .sidebar { display: none; } }
+  :root{
+    --bg:#f2f3f7;--panel:#fff;--brand:#2b7de9;--text:#1f2329;--muted:#8a9099;
+    --line:#e6e8eb;--self:#cfe6ff;--radius:12px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+       background:var(--bg);color:var(--text);font-size:14px;overflow:hidden}
+  #app{display:flex;flex-direction:column;height:100%}
+
+  /* 顶栏 */
+  .topbar{height:54px;flex:0 0 54px;display:flex;align-items:center;gap:12px;padding:0 14px;
+          background:linear-gradient(90deg,#2b7de9,#4a90ff);color:#fff;
+          box-shadow:0 1px 6px rgba(20,60,120,.18);z-index:6}
+  .brand{display:flex;align-items:center;gap:7px;font-weight:600;font-size:15px;white-space:nowrap}
+  .brand .logo{width:24px;height:24px;border-radius:7px;background:rgba(255,255,255,.22);
+               display:flex;align-items:center;justify-content:center;font-size:14px}
+  .conn{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12px;opacity:.92}
+  .conn .dot{width:8px;height:8px;border-radius:50%;background:#79e08b;box-shadow:0 0 6px #79e08b}
+  .conn .dot.off{background:#ff8a8a;box-shadow:0 0 6px #ff8a8a}
+  .actions{display:flex;gap:8px;margin-left:8px}
+  .ghost{background:rgba(255,255,255,.16);border:0;color:#fff;padding:6px 10px;border-radius:8px;
+         font-size:12px;cursor:pointer;white-space:nowrap}
+  .ghost:active{background:rgba(255,255,255,.3)}
+  .only-mobile{display:none}
+
+  main{flex:1;display:flex;min-height:0}
+  .chat{flex:1;display:flex;flex-direction:column;min-width:0}
+
+  /* 消息区 */
+  .msgs{flex:1;overflow-y:auto;padding:16px 18px 6px;display:flex;flex-direction:column;gap:14px;
+        scroll-behavior:smooth}
+  .msg{display:flex;gap:9px;align-items:flex-start;max-width:100%}
+  .msg.self{flex-direction:row-reverse}
+  .avatar{width:34px;height:34px;border-radius:9px;background:#dfe6f1;color:#5b70a0;
+          display:flex;align-items:center;justify-content:center;font-weight:600;flex:0 0 34px;
+          font-size:15px;user-select:none}
+  .msg.self .avatar{background:#cfe4ff;color:#1f6fe0}
+  .col{display:flex;flex-direction:column;gap:4px;min-width:0;max-width:min(600px,76%)}
+  .meta{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted);padding:0 2px}
+  .msg.self .meta{flex-direction:row-reverse}
+  .who{color:#57606a}
+  .badge{background:#fff1e0;color:#b7620a;border-radius:4px;padding:1px 5px;font-size:11px}
+  .time{font-size:11px}
+  .body{background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 12px;
+        line-height:1.62;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+  .msg.self .body{background:var(--self);border-color:#b9d8f7}
+  .msg.priv .body{border-style:dashed;border-color:#f0b24a;background:#fffaf0}
+  .msg.self.priv .body{background:#fff6e6}
+  .footnote{font-size:11px;color:var(--muted);padding:0 2px}
+  .footnote.bad{color:#d9480f}
+
+  /* 文件卡片 */
+  .fcard{display:flex;gap:10px;align-items:center;min-width:230px}
+  .ficon{width:38px;height:38px;border-radius:9px;background:#eef4ff;color:#2b6cd4;
+         display:flex;align-items:center;justify-content:center;font-size:18px;flex:0 0 38px}
+  .finfo{flex:1;min-width:0}
+  .fname{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fmeta{font-size:11px;color:var(--muted);margin-top:2px}
+  .fstatus{font-size:11px;color:#2b6cd4;margin-top:3px}
+  .fstatus.bad{color:#d9480f}
+  .bar{height:5px;border-radius:3px;background:#e9edf3;overflow:hidden;margin-top:6px}
+  .bar .fill{height:100%;width:0;background:var(--brand);transition:width .2s ease}
+  .fbtn{background:var(--brand);color:#fff;border:0;border-radius:7px;padding:6px 12px;
+        font-size:12px;cursor:pointer;white-space:nowrap;flex:0 0 auto}
+  .fbtn.ghost2{background:#f1f3f7;color:#57606a}
+  .fbtn:disabled{opacity:.55;cursor:default}
+
+  /* 长文本卡片 */
+  .lcard{min-width:230px}
+  .lcard .lhead{display:flex;align-items:center;gap:6px;font-weight:500;color:#2b6cd4}
+  .lprev{margin-top:5px;font-size:12px;color:#6b737d;max-height:60px;overflow:hidden;
+         white-space:pre-wrap;word-break:break-word}
+  .lactions{display:flex;gap:8px;margin-top:9px}
+  .lbtn{background:#f1f3f7;color:#3d4753;border:0;border-radius:7px;padding:5px 10px;font-size:12px;cursor:pointer}
+
+  /* 输入区 */
+  .composer{border-top:1px solid var(--line);background:#fff;padding:10px 14px 12px;
+            display:flex;flex-direction:column;gap:8px}
+  .cbar{display:flex;align-items:center;gap:8px}
+  .chip{background:#f0f4fb;border:1px solid #dbe5f5;color:#2b6cd4;padding:5px 11px;border-radius:15px;
+        font-size:12px;cursor:pointer;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .spacer{flex:1}
+  .tool{background:#f5f6f8;border:1px solid var(--line);border-radius:9px;padding:6px 10px;
+        font-size:12px;cursor:pointer;color:#3d4753}
+  .tool:active{background:#eceff3}
+  .edit{display:flex;gap:8px;align-items:flex-end}
+  textarea{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+           font-size:14px;font-family:inherit;line-height:1.5;max-height:132px;outline:none;
+           background:#fafbfc;transition:border-color .15s,background .15s}
+  textarea:focus{border-color:#9cc3f5;background:#fff}
+  .primary{background:var(--brand);color:#fff;border:0;border-radius:10px;padding:0 20px;height:42px;
+           font-size:14px;cursor:pointer;flex:0 0 auto}
+  .primary:disabled{opacity:.55;cursor:default}
+
+  /* 成员栏 */
+  .members{width:224px;flex:0 0 224px;border-left:1px solid var(--line);background:#fff;
+           display:flex;flex-direction:column;min-height:0}
+  .mhead{padding:12px 14px;font-size:12px;color:var(--muted);border-bottom:1px solid #f2f3f5;
+         display:flex;justify-content:space-between}
+  .mlist{flex:1;overflow-y:auto;padding:8px}
+  .mitem{display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:8px;cursor:pointer}
+  .mitem:hover{background:#f4f7fb}
+  .mitem.active{background:#e7f1ff;color:#1668e3}
+  .mav{width:24px;height:24px;border-radius:6px;background:#eef1f6;color:#6a77a0;
+       display:flex;align-items:center;justify-content:center;font-size:12px;flex:0 0 24px}
+  .mname{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+  .mdev{font-size:11px;color:var(--muted)}
+  .mfoot{padding:8px 14px;font-size:11px;color:#a6adb8;border-top:1px solid #f2f3f5}
+
+  /* 弹层 */
+  .modal{position:fixed;inset:0;background:rgba(20,26,36,.45);display:flex;align-items:center;
+         justify-content:center;z-index:20;padding:16px}
+  .modal.hidden{display:none}
+  .sheet{background:#fff;border-radius:16px;padding:20px;max-width:380px;width:100%;
+         max-height:80vh;overflow:auto;box-shadow:0 12px 40px rgba(0,0,0,.22)}
+  .sheet h3{margin:0 0 10px;font-size:16px}
+  .sheet .qrbox{display:flex;justify-content:center;margin:6px 0 12px}
+  .sheet .qrbox svg{width:210px;height:210px}
+  .urlrow{word-break:break-all;font-size:12px;color:#6b737d;background:#f6f8fb;border-radius:8px;
+          padding:8px 10px}
+  .sheet .row{display:flex;gap:8px;margin-top:14px}
+  .sheet .row button{flex:1;padding:9px;border-radius:9px;border:0;font-size:13px;cursor:pointer}
+  .sheet .ok{background:var(--brand);color:#fff}
+  .sheet .cancel{background:#f1f3f7;color:#3d4753}
+  .pre{white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.6;
+       background:#f7f9fc;border-radius:10px;padding:12px;max-height:52vh;overflow:auto}
+
+  /* 拖拽 / 提示 */
+  .drop{position:fixed;inset:0;background:rgba(43,125,233,.14);border:3px dashed #2b7de9;
+        display:flex;align-items:center;justify-content:center;z-index:30}
+  .drop.hidden{display:none}
+  .dropbox{background:#fff;padding:18px 26px;border-radius:14px;font-size:15px;color:#2b6cd4;
+           box-shadow:0 10px 30px rgba(0,0,0,.16)}
+  .toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:rgba(30,36,46,.9);
+         color:#fff;font-size:13px;padding:9px 16px;border-radius:10px;z-index:40;max-width:80vw;
+         text-align:center;transition:opacity .2s}
+  .toast.hidden{display:none;opacity:0}
+
+  /* 分组分隔 */
+  .daysep{align-self:center;font-size:11px;color:#a6adb8;background:#eaedf2;padding:3px 10px;
+          border-radius:12px}
+
+  @media (max-width:760px){
+    .only-mobile{display:inline-block}
+    .actions .ghost{padding:6px 8px}
+    .brand span:last-child{font-size:14px}
+    .msgs{padding:12px 12px 4px}
+    .col{max-width:min(78%,640px)}
+    .members{position:fixed;top:54px;right:0;bottom:0;width:76vw;max-width:320px;
+             transform:translateX(104%);transition:transform .22s ease;z-index:15;
+             box-shadow:-6px 0 24px rgba(0,0,0,.12)}
+    .members.open{transform:none}
+    .fcard{min-width:0}
+    .composer{padding:8px 10px 10px}
+    .primary{padding:0 16px}
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>⚡ 局域網極速傳書 (無紀錄/零落盤)</h1>
-  <div>
-    <button class="qr-btn" onclick="renameMe()">改暱稱</button>
-    <button class="qr-btn" onclick="showQR()">📱 掃碼進房</button>
-  </div>
-</header>
-
-<div class="main">
-  <div class="chat-area">
-    <div class="messages" id="msgs"></div>
-    <div class="input-box">
-      <div class="toolbar">
-        <div>
-          發送對象：
-          <select id="targetSelect"><option value="all">📢 大廳所有人</option></select>
-        </div>
-        <div>
-          <input type="file" id="fileInput" style="display:none" onchange="sendFile(this.files[0])">
-          <button class="qr-btn" style="background:#43a047" onclick="document.getElementById('fileInput').click()">📁 傳送大檔案 (零落盤)</button>
-        </div>
-      </div>
-      <div class="input-row">
-        <textarea id="txtInput" placeholder="輸入訊息，或直接貼上 100 萬字長文本 (Enter發送，Shift+Enter換行)..."></textarea>
-        <button class="send-btn" onclick="sendMsg()">發送</button>
-      </div>
+<div id="app">
+  <header class="topbar">
+    <div class="brand"><span class="logo">⚡</span><span>局域网快传</span></div>
+    <div class="conn" id="connBox"><i class="dot off" id="connDot"></i><span id="connText">连接中…</span></div>
+    <div class="actions">
+      <button class="ghost" id="btnQr">扫码进房</button>
+      <button class="ghost" id="btnNick">改昵称</button>
+      <button class="ghost only-mobile" id="btnMembers">成员</button>
     </div>
-  </div>
-  <div class="sidebar">
-    <div class="sidebar-title">在線設備 (點擊可私發)</div>
-    <div class="user-list" id="userList"></div>
-  </div>
+  </header>
+
+  <main>
+    <section class="chat">
+      <div class="msgs" id="msgs"></div>
+      <div class="composer">
+        <div class="cbar">
+          <button class="chip" id="targetChip">发送到：大厅所有人</button>
+          <div class="spacer"></div>
+          <label class="tool" for="fileInput">📎 发文件</label>
+          <input id="fileInput" type="file" multiple hidden>
+        </div>
+        <div class="edit">
+          <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行。可直接粘贴图片、拖入文件。"></textarea>
+          <button class="primary" id="btnSend" disabled>发送</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="members" id="members">
+      <div class="mhead"><span>在线成员</span><span id="mcount">0</span></div>
+      <div class="mlist" id="mlist"></div>
+      <div class="mfoot">点击成员即可私聊</div>
+    </aside>
+  </main>
 </div>
 
-<div id="qrModal" onclick="this.style.display='none'">
-  <div class="modal-card" onclick="event.stopPropagation()">
-    <h3 style="margin-bottom:10px;">手機掃碼直接進入</h3>
-    <img id="qrImg" src="" alt="二維碼" style="width:200px;height:200px;border:1px solid #eee;">
-    <p id="roomUrlText" style="font-size:12px;color:#666;margin-top:8px;word-break:break-all;"></p>
-    <button class="btn" style="margin-top:12px;" onclick="document.getElementById('qrModal').style.display='none'">關閉</button>
-  </div>
+<div class="drop hidden" id="drop"><div class="dropbox">松手即可发送文件</div></div>
+
+<div class="modal hidden" id="modal">
+  <div class="sheet" id="sheet"></div>
 </div>
 
-<script>
-let myId = '', myName = '', ws;
-const msgsEl = document.getElementById('msgs');
-const targetSelect = document.getElementById('targetSelect');
+<div class="toast hidden" id="toast"></div>
 
-function connect() {
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(`${proto}//${location.host}/ws${location.search}`);
-  ws.onmessage = e => {
-    const msg = JSON.parse(e.data);
-    if (msg.type === 'welcome') {
-      myId = msg.fromId; myName = msg.fromName;
-    } else if (msg.type === 'users') {
-      renderUsers(msg.users);
-    } else {
-      renderMsg(msg);
-    }
-  };
-  ws.onclose = () => setTimeout(connect, 2000);
-}
-connect();
-
-function renderUsers(users) {
-  const listEl = document.getElementById('userList');
-  const curTarget = targetSelect.value;
-  listEl.innerHTML = `<div class="user-item ${curTarget==='all'?'active':''}" onclick="selectTarget('all')">📢 大廳所有人</div>`;
-  targetSelect.innerHTML = `<option value="all">📢 大廳所有人</option>`;
-  users.forEach(u => {
-    if (u.id === myId) return;
-    listEl.innerHTML += `<div class="user-item ${curTarget===u.id?'active':''}" onclick="selectTarget('${u.id}')"><span>${u.device==='Android'?'📱':'💻'} ${u.name}</span></div>`;
-    targetSelect.innerHTML += `<option value="${u.id}">🔒 私訊: ${u.name}</option>`;
-  });
-  targetSelect.value = curTarget;
-}
-
-function selectTarget(id) {
-  targetSelect.value = id;
-  document.querySelectorAll('.user-item').forEach(el => el.classList.remove('active'));
-}
-
-function renameMe() {
-  const n = prompt('輸入新暱稱:', myName);
-  if (n && n.trim()) { myName = n.trim(); ws.send(JSON.stringify({type: 'rename', content: myName})); }
-}
-
-async function sendMsg() {
-  const el = document.getElementById('txtInput');
-  const val = el.value;
-  if (!val.trim()) return;
-  el.value = '';
-  const targetId = targetSelect.value;
-
-  // 超過 3000 字自動走百萬字長文本通道，防止大廳卡頓
-  if (val.length > 3000) {
-    const res = await fetch('/text', { method: 'POST', body: val });
-    const data = await res.json();
-    ws.send(JSON.stringify({
-      type: 'longtext',
-      targetId: targetId,
-      textId: data.id,
-      content: val.slice(0, 120) + `... (共 ${val.length} 字)`
-    }));
-  } else {
-    ws.send(JSON.stringify({ type: 'chat', targetId: targetId, content: val }));
-  }
-}
-
-async function sendFile(file) {
-  if (!file) return;
-  const targetId = targetSelect.value;
-  const res = await fetch('/file/offer', {
-    method: 'POST',
-    body: JSON.stringify({ fromId: myId, fromName: myName, targetId: targetId, fileName: file.name, fileSize: file.size })
-  });
-  const { fileId } = await res.json();
-  // 背景等待接收方點擊下載後開始直通推流（零落盤）
-  fetch(`/file/push?id=${fileId}`, { method: 'POST', body: file });
-  document.getElementById('fileInput').value = '';
-}
-
-function renderMsg(msg) {
-  const isSelf = msg.fromId === myId;
-  const isPriv = msg.targetId && msg.targetId !== 'all';
-  const div = document.createElement('div');
-  div.className = `msg ${isSelf ? 'self' : ''} ${isPriv ? 'private' : ''}`;
-  let badge = isPriv ? `<span style="color:#e65100">[私密傳輸]</span>` : '';
-  let html = `<div class="msg-meta"><span>${msg.device==='Android'?'📱':'💻'} ${msg.fromName}</span>${badge}</div>`;
-
-  if (msg.type === 'chat') {
-    html += `<div>${escapeHtml(msg.content).replace(/\n/g, '<br>')}</div>`;
-  } else if (msg.type === 'longtext') {
-    html += `<div class="card"><b>📄 長文本資料塊</b><p style="margin:5px 0;color:#555;">${escapeHtml(msg.content)}</p>
-      <button class="btn" onclick="copyLongText('${msg.textId}', this)">📋 一鍵複製全文</button>
-      <a class="btn" style="background:#546e7a" href="/text?id=${msg.textId}" target="_blank">🔍 檢視全文</a></div>`;
-  } else if (msg.type === 'file') {
-    const sizeMB = (msg.fileSize / 1024 / 1024).toFixed(2);
-    const dlBtn = isSelf ? `<span style="color:#2e7d32;font-size:12px;">⏳ 等待對方接收 (接收即刻直傳，不佔伺服器硬碟)</span>`
-      : `<a class="btn" style="background:#2e7d32" href="/file/pull?id=${msg.fileId}" onclick="this.innerText='✅ 已開始接收';this.style.pointerEvents='none'">⬇️ 立即接收檔案</a>`;
-    html += `<div class="card"><b>📦 檔案傳輸：${escapeHtml(msg.fileName)}</b> (${sizeMB} MB)<br>${dlBtn}</div>`;
-  }
-  div.innerHTML = html;
-  msgsEl.appendChild(div);
-  msgsEl.scrollTop = msgsEl.scrollHeight;
-  if (msgsEl.children.length > 100) msgsEl.removeChild(msgsEl.firstChild);
-}
-
-async function copyLongText(id, btn) {
-  btn.innerText = '讀取中...';
-  const res = await fetch(`/text?id=${id}`);
-  const txt = await res.text();
-  await navigator.clipboard.writeText(txt);
-  btn.innerText = '✅ 已複製百萬字到剪貼簿';
-}
-
-async function showQR() {
-  const res = await fetch('/info');
-  const data = await res.json();
-  document.getElementById('roomUrlText').innerText = data.url;
-  // 呼叫內建離線 QR 生成器（無需連外網）
-  document.getElementById('qrImg').src = 'data:image/svg+xml;utf8,' + encodeURIComponent(generateQRSVG(data.url));
-  document.getElementById('qrModal').style.display = 'flex';
-}
-
-function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-}
-
-document.getElementById('txtInput').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); }
-});
-
-/* ===== 內建純本地離線 QR Code 生成器（位元組模式 / L 級糾錯 / 版本 1-10） ===== */
-const QR_EXP = new Uint8Array(512), QR_LOG = new Uint8Array(256);
-(function () {
-  let x = 1;
-  for (let i = 0; i < 255; i++) { QR_EXP[i] = x; QR_LOG[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11D; }
-  for (let i = 255; i < 512; i++) QR_EXP[i] = QR_EXP[i - 255];
-})();
-const qrMul = (a, b) => (a === 0 || b === 0) ? 0 : QR_EXP[QR_LOG[a] + QR_LOG[b]];
-
-// 版本 1-10 / L 級：[資料碼字, 每塊糾錯碼字, 塊數]
-const QR_TAB = [null,
-  [19, 7, 1], [34, 10, 1], [55, 15, 1], [80, 20, 1], [108, 26, 1],
-  [136, 18, 2], [156, 20, 2], [194, 24, 2], [232, 30, 2], [274, 18, 4]
-];
-// 對齊圖案中心座標
-const QR_ALIGN = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
-
-function qrDivisor(deg) {
-  const g = new Uint8Array(deg);
-  g[deg - 1] = 1;
-  let root = 1;
-  for (let i = 0; i < deg; i++) {
-    for (let j = 0; j < deg; j++) {
-      g[j] = qrMul(g[j], root);
-      if (j + 1 < deg) g[j] ^= g[j + 1];
-    }
-    root = qrMul(root, 2);
-  }
-  return g;
-}
-
-function qrRemainder(data, divisor) {
-  const res = new Uint8Array(divisor.length);
-  for (const b of data) {
-    const factor = b ^ res[0];
-    res.copyWithin(0, 1);
-    res[res.length - 1] = 0;
-    for (let i = 0; i < divisor.length; i++) res[i] ^= qrMul(divisor[i], factor);
-  }
-  return res;
-}
-
-function qrMatrix(text) {
-  const bytes = new TextEncoder().encode(text);
-  // 選擇最小可用版本
-  let ver = 1;
-  for (; ver <= 10; ver++) {
-    const dataCw = QR_TAB[ver][0];
-    const countBits = ver <= 9 ? 8 : 16;
-    if (bytes.length * 8 + 4 + countBits <= dataCw * 8) break;
-  }
-  if (ver > 10) throw new Error('內容過長，超出 QR 容量');
-
-  const dataCw = QR_TAB[ver][0], ecCw = QR_TAB[ver][1], blocks = QR_TAB[ver][2];
-  const countBits = ver <= 9 ? 8 : 16;
-
-  // 位元流
-  const bits = [];
-  const push = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
-  push(4, 4);                       // 位元組模式 0100
-  push(bytes.length, countBits);    // 字元數量指示
-  for (const b of bytes) push(b, 8);
-  push(0, Math.min(4, dataCw * 8 - bits.length));      // 終止符
-  while (bits.length % 8 !== 0) bits.push(0);
-  const padBytes = [0xEC, 0x11];
-  for (let i = 0; bits.length < dataCw * 8; i++) push(padBytes[i % 2], 8);
-
-  const dataBytes = [];
-  for (let i = 0; i < bits.length; i += 8) {
-    let v = 0;
-    for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j];
-    dataBytes.push(v);
-  }
-
-  // 分塊 + 糾錯 + 交錯
-  const perBlock = Math.floor(dataCw / blocks);
-  const longCount = dataCw % blocks;
-  const divisor = qrDivisor(ecCw);
-  const dBlocks = [], eBlocks = [];
-  let offset = 0;
-  for (let i = 0; i < blocks; i++) {
-    const len = perBlock + (i >= blocks - longCount ? 1 : 0);
-    const blk = dataBytes.slice(offset, offset + len);
-    offset += len;
-    dBlocks.push(blk);
-    eBlocks.push(qrRemainder(blk, divisor));
-  }
-  const finalCw = [];
-  for (let i = 0; i < perBlock + 1; i++)
-    for (let b = 0; b < blocks; b++) if (i < dBlocks[b].length) finalCw.push(dBlocks[b][i]);
-  for (let i = 0; i < ecCw; i++)
-    for (let b = 0; b < blocks; b++) finalCw.push(eBlocks[b][i]);
-
-  // 矩陣與功能圖案
-  const size = ver * 4 + 17;
-  const mod = [], fn = [];
-  for (let y = 0; y < size; y++) { mod.push(new Array(size).fill(0)); fn.push(new Array(size).fill(false)); }
-  const setFn = (x, y, dark) => {
-    if (x < 0 || y < 0 || x >= size || y >= size) return;
-    mod[y][x] = dark ? 1 : 0; fn[y][x] = true;
-  };
-  const drawFinder = (cx, cy) => {
-    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
-      const d = Math.max(Math.abs(dx), Math.abs(dy));
-      setFn(cx + dx, cy + dy, d !== 2 && d !== 4);
-    }
-  };
-  // 定時圖案
-  for (let i = 0; i < size; i++) { setFn(6, i, i % 2 === 0); setFn(i, 6, i % 2 === 0); }
-  drawFinder(3, 3); drawFinder(size - 4, 3); drawFinder(3, size - 4);
-  // 對齊圖案
-  const pos = QR_ALIGN[ver];
-  for (let i = 0; i < pos.length; i++) for (let j = 0; j < pos.length; j++) {
-    if ((i === 0 && j === 0) || (i === 0 && j === pos.length - 1) || (i === pos.length - 1 && j === 0)) continue;
-    const cx = pos[i], cy = pos[j];
-    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++)
-      setFn(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
-  }
-  // 格式資訊（L 級 + 遮罩 0）
-  const data = 0b01 << 3;
-  let rem = data;
-  for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9 & 1) * 0x537);
-  const fmt = ((data << 10) | rem) ^ 0x5412;
-  const bit = (v, i) => ((v >>> i) & 1) !== 0;
-  for (let i = 0; i <= 5; i++) setFn(8, i, bit(fmt, i));
-  setFn(8, 7, bit(fmt, 6)); setFn(8, 8, bit(fmt, 7)); setFn(7, 8, bit(fmt, 8));
-  for (let i = 9; i < 15; i++) setFn(14 - i, 8, bit(fmt, i));
-  for (let i = 0; i < 8; i++) setFn(size - 1 - i, 8, bit(fmt, i));
-  for (let i = 8; i < 15; i++) setFn(8, size - 15 + i, bit(fmt, i));
-  setFn(8, size - 8, true);
-  // 版本資訊（版本 >= 7）
-  if (ver >= 7) {
-    let r = ver;
-    for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11 & 1) * 0x1F25);
-    const vbits = (ver << 12) | r;
-    for (let i = 0; i < 18; i++) {
-      const b = bit(vbits, i);
-      const a = size - 11 + i % 3, c = Math.floor(i / 3);
-      setFn(a, c, b); setFn(c, a, b);
-    }
-  }
-  // 資料填入（遮罩 0：x+y 為偶數時反轉）
-  let idx = 0;
-  for (let right = size - 1; right >= 1; right -= 2) {
-    if (right === 6) right = 5;
-    for (let vert = 0; vert < size; vert++) {
-      for (let j = 0; j < 2; j++) {
-        const x = right - j;
-        const upward = ((right + 1) & 2) === 0;
-        const y = upward ? size - 1 - vert : vert;
-        if (!fn[y][x] && idx < finalCw.length * 8) {
-          const b = (finalCw[idx >>> 3] >>> (7 - (idx & 7))) & 1;
-          mod[y][x] = b ^ ((x + y) & 1 ? 0 : 1);
-          idx++;
-        }
-      }
-    }
-  }
-  return { size: size, modules: mod };
-}
-
-// 輸出 SVG 字串（含 2 格靜區）
-function generateQRSVG(text) {
-  const qr = qrMatrix(text);
-  const size = qr.size;
-  let rects = '';
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (qr.modules[y][x]) rects += `<rect x="${x + 2}" y="${y + 2}" width="1" height="1" fill="#000"/>`;
-    }
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size + 4} ${size + 4}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/>${rects}</svg>`;
-}
-</script>
+<script src="/app.js"></script>
 </body>
 </html>
