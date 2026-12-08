@@ -1,0 +1,34 @@
+name: Build Win10 Portable EXE
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go (Compatible with Win10 1909)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Initialize Go Module
+        run: go mod init lan-chat
+
+      - name: Build Win10 x64 EXE
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: 0
+        run: go build -ldflags="-s -w" -o LAN-Chat.exe main.go
+
+      - name: Upload Artifact (No Nested Folder)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LAN-Chat-Win10
+          path: LAN-Chat.exe
